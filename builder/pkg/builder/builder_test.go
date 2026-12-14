@@ -271,10 +271,10 @@ func TestURootValidateAndBuild(t *testing.T) {
 	if len(fr.cmds) != 2 {
 		t.Fatalf("expected 2 commands (host go build + u-root), got %d", len(fr.cmds))
 	}
-	if !slices.Contains(fr.cmds[0].Env, "GOARCH=") {
-		t.Errorf("step 1 should clear GOARCH for host tool build; env = %v", fr.cmds[0].Env)
+	if !slices.Contains(fr.cmds[0].Env, "GOARCH=") || !slices.Contains(fr.cmds[0].Env, "GOPACKAGESDRIVER=off") {
+		t.Errorf("step 1 should clear GOARCH and disable GOPACKAGESDRIVER; env = %v", fr.cmds[0].Env)
 	}
-	if !slices.Contains(fr.cmds[1].Env, "GOARCH=arm64") || !slices.Contains(fr.cmds[1].Env, "GOOS=linux") {
+	if !slices.Contains(fr.cmds[1].Env, "GOARCH=arm64") || !slices.Contains(fr.cmds[1].Env, "GOOS=linux") || !slices.Contains(fr.cmds[1].Env, "GOPACKAGESDRIVER=off") {
 		t.Errorf("step 2 env = %v", fr.cmds[1].Env)
 	}
 

@@ -87,6 +87,7 @@ func (URoot) Build(ctx context.Context, req Request) error {
 
 	baseEnv := []string{
 		"GOTOOLCHAIN=local",
+		"GOPACKAGESDRIVER=off",
 		"GOFLAGS=-modcacherw",
 		"HOME=" + path.Join(workSlash, "home"),
 		"TMPDIR=" + path.Join(workSlash, "tmp"),
