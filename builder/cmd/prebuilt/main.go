@@ -48,6 +48,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		err = runPublish(ctx, args[1:], stdout, stderr)
 	case "fetch":
 		err = runFetch(ctx, args[1:], stdout, stderr)
+	case "update":
+		err = runUpdate(ctx, args[1:], stdout, stderr)
 	case "-h", "--help", "help":
 		printUsage(stdout)
 		return nil
@@ -69,7 +71,8 @@ Commands:
   plan     Compare checked-in specs against a prior release (build vs. promote)
   build    Build a single artifact into a deterministic .tar.gz + .meta.json
   publish  Assemble newly built + promoted artifacts and publish a release
-  fetch    Download, verify, cache, and extract an artifact (<id>@<release>)`)
+  fetch    Download, verify, cache, and extract an artifact (<id>@<release>)
+  update   Resolve source.track refs and update pinned commits in artifact.yaml`)
 }
 
 type verifiedArtifact struct {
@@ -118,21 +121,29 @@ func runVerify(args []string, stdout, stderr io.Writer) error {
 }
 
 type storeFlags struct {
-	kind     string
-	repo     string
-	token    string
-	localDir string
+	kind          string
+	repo          string
+	token         string
+	gitlabURL     string
+	gitlabProject string
+	gitlabPackage string
+	gitlabToken   string
+	localDir      string
 }
 
 func addStoreFlags(fs *flag.FlagSet, allowNone bool) *storeFlags {
 	sf := &storeFlags{}
-	usage := "release store backend: github or localfs"
+	usage := "release store backend: github, gitlab, or localfs"
 	if allowNone {
-		usage = "release store backend: github, localfs, or none"
+		usage = "release store backend: github, gitlab, localfs, or none"
 	}
 	fs.StringVar(&sf.kind, "store", "github", usage)
 	fs.StringVar(&sf.repo, "repo", os.Getenv("GITHUB_REPOSITORY"), "GitHub owner/repo (for --store=github)")
 	fs.StringVar(&sf.token, "github-token", "", "GitHub token (defaults to $GITHUB_TOKEN)")
+	fs.StringVar(&sf.gitlabURL, "gitlab-url", os.Getenv("CI_SERVER_URL"), "GitLab base URL (for --store=gitlab, defaults to $CI_SERVER_URL or https://gitlab.com)")
+	fs.StringVar(&sf.gitlabProject, "gitlab-project", os.Getenv("CI_PROJECT_ID"), "GitLab project ID or path (for --store=gitlab, defaults to $CI_PROJECT_ID)")
+	fs.StringVar(&sf.gitlabPackage, "gitlab-package", "prebuilt", "GitLab generic package name (for --store=gitlab)")
+	fs.StringVar(&sf.gitlabToken, "gitlab-token", "", "GitLab token (defaults to $GITLAB_TOKEN, then $CI_JOB_TOKEN)")
 	fs.StringVar(&sf.localDir, "local-dir", "", "local release directory (for --store=localfs)")
 	return sf
 }
@@ -157,6 +168,19 @@ func (sf *storeFlags) openPublisher() (store.Publisher, error) {
 			return nil, err
 		}
 		return store.NewGitHub(owner, repo, cmp.Or(sf.token, os.Getenv("GITHUB_TOKEN"))), nil
+	case "gitlab":
+		if sf.gitlabProject == "" {
+			return nil, fmt.Errorf("--gitlab-project is required for --store=gitlab")
+		}
+		tok := cmp.Or(sf.gitlabToken, os.Getenv("GITLAB_TOKEN"))
+		gl := store.NewGitLab(sf.gitlabURL, sf.gitlabProject, sf.gitlabPackage, tok)
+		if tok == "" {
+			if jobTok := os.Getenv("CI_JOB_TOKEN"); jobTok != "" {
+				gl.Token = jobTok
+				gl.AuthHeader = "JOB-TOKEN"
+			}
+		}
+		return gl, nil
 	default:
 		return nil, fmt.Errorf("unsupported --store %q", sf.kind)
 	}
@@ -260,7 +284,7 @@ func runPublish(ctx context.Context, args []string, stdout, stderr io.Writer) er
 	dir := fs.String("dir", "artifacts", "path to artifacts directory")
 	builtDir := fs.String("built-dir", "dist", "directory containing built .tar.gz and .meta.json files")
 	release := fs.String("release", "", "release tag to publish (e.g. v2026.12.11)")
-	commit := fs.String("commit", os.Getenv("GITHUB_SHA"), "git commit SHA of the prebuilt config repo")
+	commit := fs.String("commit", cmp.Or(os.Getenv("GITHUB_SHA"), os.Getenv("CI_COMMIT_SHA")), "git commit SHA of the prebuilt config repo")
 	base := fs.String("base", "latest", "previous release tag to promote unchanged artifacts from")
 	promoteStr := fs.String("promote", "copy", "promotion policy: copy or reference")
 	local := fs.Bool("local", false, "match --local build keys")
@@ -362,6 +386,54 @@ func runFetch(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	}
 	fmt.Fprintln(stdout, res.Dir)
 	return nil
+}
+
+func runUpdate(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("update", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dir := fs.String("dir", "artifacts", "path to artifacts directory")
+	dryRun := fs.Bool("dry-run", false, "resolve updates without modifying artifact.yaml files")
+	format := fs.String("format", "text", "output format: text or json")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *format != "text" && *format != "json" {
+		return fmt.Errorf("unknown --format %q (want text or json)", *format)
+	}
+
+	eng := engine.New(nil)
+	res, err := eng.Update(ctx, engine.UpdateOptions{
+		SpecsDir:  *dir,
+		DryRun:    *dryRun,
+		FilterIDs: fs.Args(),
+	})
+	if err != nil {
+		return err
+	}
+	if *format == "json" {
+		return writeJSON(stdout, res)
+	}
+	tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
+	for _, item := range res.Items {
+		detail := item.Reason
+		if item.Action == engine.ActionUpdated {
+			oldShort := shortSHA(item.OldCommit)
+			newShort := shortSHA(item.NewCommit)
+			detail = fmt.Sprintf("%s (%s) -> %s (%s)", item.OldRef, oldShort, item.NewRef, newShort)
+			if res.DryRun {
+				detail += " [dry-run]"
+			}
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\n", strings.ToUpper(string(item.Action)), item.ID, detail)
+	}
+	return tw.Flush()
+}
+
+func shortSHA(sha string) string {
+	if len(sha) > 12 {
+		return sha[:12]
+	}
+	return sha
 }
 
 func writeJSON(w io.Writer, v any) error {

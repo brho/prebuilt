@@ -1,5 +1,6 @@
 // Package store defines storage backends for reading previous release manifests
-// and publishing new umbrella releases (localfs, GitHub Releases).
+// and publishing new umbrella releases (localfs, GitHub Releases, GitLab
+// Generic Package Registry).
 package store
 
 import (
@@ -8,9 +9,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/url"
+	"strings"
 
 	"github.com/u-root/prebuilt/manifest"
 )
+
+const maxManifestResponseBytes = 16 << 20 // 16 MiB
 
 // ErrNotFound is returned by Reader.GetManifest when a release does not exist
 // yet (for example, before the first release is published).
@@ -81,4 +87,47 @@ func preparePublish(release string, m *manifest.Manifest, assets []Asset) (manif
 		return nil, nil, err
 	}
 	return manifestBuf.Bytes(), sumsBuf.Bytes(), nil
+}
+
+// stripAuthOnRedirect returns a shallow copy of base whose CheckRedirect
+// deletes headers on any redirect whose scheme, host, or port differs from
+// authOriginURL.
+func stripAuthOnRedirect(base *http.Client, authOriginURL string, headers ...string) *http.Client {
+	cloned := *base
+	prevCheck := base.CheckRedirect
+	cloned.CheckRedirect = func(r *http.Request, via []*http.Request) error {
+		if !sameOrigin(r.URL.String(), authOriginURL) {
+			for _, h := range headers {
+				if h != "" {
+					r.Header.Del(h)
+				}
+			}
+		}
+		if prevCheck != nil {
+			return prevCheck(r, via)
+		}
+		if len(via) >= 10 {
+			return fmt.Errorf("stopped after 10 redirects")
+		}
+		return nil
+	}
+	return &cloned
+}
+
+func sameOrigin(a, b string) bool {
+	ua, errA := url.Parse(a)
+	ub, errB := url.Parse(b)
+	if errA != nil || errB != nil {
+		return false
+	}
+	return strings.EqualFold(ua.Scheme, ub.Scheme) && strings.EqualFold(ua.Host, ub.Host)
+}
+
+func readHTTPError(action string, resp *http.Response) error {
+	msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	trimmed := strings.TrimSpace(string(msg))
+	if trimmed != "" {
+		return fmt.Errorf("%s: HTTP %d: %s", action, resp.StatusCode, trimmed)
+	}
+	return fmt.Errorf("%s: HTTP %d", action, resp.StatusCode)
 }

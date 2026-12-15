@@ -21,7 +21,6 @@ const (
 	defaultGitHubAPIBase      = "https://api.github.com"
 	defaultGitHubUploadBase   = "https://uploads.github.com"
 	defaultGitHubDownloadBase = "https://github.com"
-	maxManifestResponseBytes  = 16 << 20 // 16 MiB
 )
 
 // GitHub is a pure-stdlib GitHub Releases Reader and Publisher.
@@ -74,21 +73,7 @@ func (g *GitHub) authClient(authOriginURL string) *http.Client {
 	if g.Token == "" {
 		return base
 	}
-	cloned := *base
-	prevCheck := base.CheckRedirect
-	cloned.CheckRedirect = func(r *http.Request, via []*http.Request) error {
-		if !sameOrigin(r.URL.String(), authOriginURL) {
-			r.Header.Del("Authorization")
-		}
-		if prevCheck != nil {
-			return prevCheck(r, via)
-		}
-		if len(via) >= 10 {
-			return fmt.Errorf("stopped after 10 redirects")
-		}
-		return nil
-	}
-	return &cloned
+	return stripAuthOnRedirect(base, authOriginURL, "Authorization")
 }
 
 func (g *GitHub) releasesURL(suffix string) string {
@@ -456,22 +441,4 @@ func (g *GitHub) newAPIRequest(ctx context.Context, method, endpoint string, bod
 		req.Header.Set("Authorization", "Bearer "+g.Token)
 	}
 	return req, nil
-}
-
-func sameOrigin(a, b string) bool {
-	ua, errA := url.Parse(a)
-	ub, errB := url.Parse(b)
-	if errA != nil || errB != nil {
-		return false
-	}
-	return strings.EqualFold(ua.Scheme, ub.Scheme) && strings.EqualFold(ua.Host, ub.Host)
-}
-
-func readHTTPError(action string, resp *http.Response) error {
-	msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	trimmed := strings.TrimSpace(string(msg))
-	if trimmed != "" {
-		return fmt.Errorf("%s: HTTP %d: %s", action, resp.StatusCode, trimmed)
-	}
-	return fmt.Errorf("%s: HTTP %d", action, resp.StatusCode)
 }
