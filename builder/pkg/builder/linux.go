@@ -67,19 +67,8 @@ func parseLinuxParams(params map[string]any) (*linuxParams, error) {
 	if p.Target == "" {
 		return nil, fmt.Errorf("linux params: target is required")
 	}
-	if len(p.Outputs) == 0 {
-		return nil, fmt.Errorf("linux params: outputs must not be empty")
-	}
-	seenBase := make(map[string]string, len(p.Outputs))
-	for _, out := range p.Outputs {
-		if err := validateRelPath("linux params: outputs", out); err != nil {
-			return nil, err
-		}
-		base := path.Base(out)
-		if prev, ok := seenBase[base]; ok {
-			return nil, fmt.Errorf("linux params: duplicate output basename %q (%q and %q)", base, prev, out)
-		}
-		seenBase[base] = out
+	if err := validateOutputs("linux params", p.Outputs); err != nil {
+		return nil, err
 	}
 	if p.Jobs < 0 {
 		return nil, fmt.Errorf("linux params: jobs must be >= 0")

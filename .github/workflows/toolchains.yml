@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        toolchain: [linux, go]
+        toolchain: [linux, go, freebsd]
     steps:
       - uses: actions/checkout@v4
 

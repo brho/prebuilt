@@ -40,7 +40,7 @@ func (f *fakeRunner) Run(_ context.Context, host runner.Workspace, cmd runner.Cm
 
 func TestDefaultRegistry(t *testing.T) {
 	reg := DefaultRegistry()
-	want := []string{"exec", "linux", "uroot"}
+	want := []string{"exec", "freebsd", "linux", "uroot"}
 	if got := reg.Names(); !slices.Equal(got, want) {
 		t.Fatalf("Names() = %v, want %v", got, want)
 	}

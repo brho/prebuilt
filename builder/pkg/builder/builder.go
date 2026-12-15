@@ -1,5 +1,6 @@
 // Package builder defines the Builder interface, registry, deterministic
-// .tar.gz packaging, and built-in artifact builders (linux, uroot, exec).
+// .tar.gz packaging, and built-in artifact builders (linux, uroot, freebsd,
+// exec).
 package builder
 
 import (
@@ -78,6 +79,7 @@ func DefaultRegistry() *Registry {
 	reg, err := NewRegistry(
 		Linux{},
 		URoot{},
+		FreeBSD{},
 		Exec{},
 	)
 	if err != nil {
@@ -120,6 +122,24 @@ func decodeParams(params map[string]any, dst any) error {
 func validateRelPath(field, p string) error {
 	if !fs.ValidPath(p) || p == "." || strings.ContainsAny(p, "\\\x00") {
 		return fmt.Errorf("%s %q must be a clean relative slash path", field, p)
+	}
+	return nil
+}
+
+func validateOutputs(prefix string, outputs []string) error {
+	if len(outputs) == 0 {
+		return fmt.Errorf("%s: outputs must not be empty", prefix)
+	}
+	seenBase := make(map[string]string, len(outputs))
+	for _, out := range outputs {
+		if err := validateRelPath(prefix+": outputs", out); err != nil {
+			return err
+		}
+		base := path.Base(out)
+		if prev, ok := seenBase[base]; ok {
+			return fmt.Errorf("%s: duplicate output basename %q (%q and %q)", prefix, base, prev, out)
+		}
+		seenBase[base] = out
 	}
 	return nil
 }
